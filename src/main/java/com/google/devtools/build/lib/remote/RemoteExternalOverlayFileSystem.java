@@ -253,6 +253,21 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
     return true;
   }
 
+  /**
+   * Returns the marker file contents of the given repo if its contents are served from memory, or
+   * null otherwise.
+   */
+  @Nullable
+  public String getInMemoryMarkerFileContent(RepositoryName repo) {
+    String repoName = repo.getName();
+    // Repos with lost files have to be refetched after this command and must not be reused.
+    if (reposWithLostFiles.contains(repoName)
+        || fsForPath(externalDirectory.getChild(repoName)) != externalFs) {
+      return null;
+    }
+    return markerFileContents.get(repoName);
+  }
+
   private void injectRepoContents(
       RepositoryName repo,
       Tree remoteContents,

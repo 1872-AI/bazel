@@ -3049,6 +3049,72 @@ class RemoteRepoContentsCacheTest(
     _, _, stderr = self.RunBazel(['build', '//main:use_data'])
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
 
+  def testInMemoryRepoReusedWhenExtensionReruns(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:ext.bzl", "ext")',
+            'use_repo(ext, "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'ext.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  rctx.watch(Label("@//:data.txt"))',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl, attrs={"data":attr.string()})',
+            'def _ext_impl(mctx):',
+            '  data = mctx.read(Label("@//:ext_data.txt")).splitlines()[0]',
+            '  print("EXTENSION RAN")',
+            '  repo(name = "my_repo", data = data)',
+            'ext = module_extension(_ext_impl)',
+        ],
+    )
+    self.ScratchFile('ext_data.txt', ['one'])
+    self.ScratchFile('data.txt', ['one'])
+
+    repo_dir = self.RepoDir('my_repo')
+
+    # First fetch: not cached
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # Restore from the cache into memory
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertFalse(os.path.exists(os.path.join(repo_dir, 'BUILD')))
+
+    # From here on, a remote cache lookup misses and refetches
+    self.ClearRemoteCache()
+
+    # Rerun the extension without changing the repo: reused from memory
+    self.ScratchFile('ext_data.txt', ['one', 'unused'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('EXTENSION RAN', '\n'.join(stderr))
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertFalse(os.path.exists(os.path.join(repo_dir, 'BUILD')))
+
+    # Change recorded inputs: not reused
+    self.ScratchFile('data.txt', ['two'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # Restore from the cache into memory again
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertFalse(os.path.exists(os.path.join(repo_dir, 'BUILD')))
+
+    # Change predeclared inputs: not reused
+    self.ScratchFile('ext_data.txt', ['two'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
   def testChangePruningAfterFreshFetchAndCachedRestore(self):
     self.ScratchFile(
         'MODULE.bazel',

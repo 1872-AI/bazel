@@ -264,6 +264,21 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     if (!context.getReadCachePolicy().allowRemoteCache()) {
       return false;
     }
+    // A repo restored by an earlier lookup may still be served from memory without a marker file
+    // on disk, so it ends up here whenever it is reevaluated, e.g. because the module extension
+    // that defines it reran. Reuse it as is if it's still up to date.
+    String inMemoryMarkerFileContent = remoteFs.getInMemoryMarkerFileContent(repoName);
+    if (inMemoryMarkerFileContent != null) {
+      var outdatedReason =
+          DigestWriter.isMarkerFileConsistent(
+              env, directories, inMemoryMarkerFileContent, predeclaredInputHash);
+      if (env.valuesMissing()) {
+        return false;
+      }
+      if (outdatedReason.isEmpty()) {
+        return true;
+      }
+    }
     var finalEntry = fetchFinalCacheEntry(env, context, predeclaredInputHash);
     if (env.valuesMissing() || finalEntry == null) {
       return false;

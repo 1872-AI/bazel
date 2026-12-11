@@ -120,24 +120,38 @@ public class DigestWriter {
         return Optional.of("repo hasn't been fetched yet");
       }
       String content = FileSystemUtils.readContent(markerPath, ISO_8859_1);
-      Optional<ImmutableList<RepoRecordedInput.WithValue>> recordedInputValues =
-          readMarkerFile(content, Preconditions.checkNotNull(predeclaredInputHash));
-      if (recordedInputValues.isEmpty()) {
-        return Optional.of("Bazel version, flags, repo rule definition or attributes changed");
-      }
-      // Check inputs in batches to prevent Skyframe cycles caused by outdated dependencies.
-      for (ImmutableList<RepoRecordedInput.WithValue> batch :
-          RepoRecordedInput.WithValue.splitIntoBatches(recordedInputValues.get())) {
-        Optional<String> outdatedReason =
-            RepoRecordedInput.isAnyValueOutdated(env, directories, batch);
-        if (outdatedReason.isPresent()) {
-          return outdatedReason;
-        }
-      }
-      return Optional.empty();
+      return isMarkerFileConsistent(
+          env, directories, content, Preconditions.checkNotNull(predeclaredInputHash));
     } catch (IOException e) {
       throw new RepositoryFunctionException(e, Transience.TRANSIENT);
     }
+  }
+
+  /**
+   * Checks if the given marker file content is consistent with the current definition of the repo.
+   * Returns {@link Optional#empty()} if it is; otherwise, returns a description of why it is not.
+   *
+   * <p>This method treats a missing Skyframe dependency as if the repo is not up to date. The
+   * caller is responsible for checking {@code env.valuesMissing()}.
+   */
+  public static Optional<String> isMarkerFileConsistent(
+      Environment env, BlazeDirectories directories, String content, String predeclaredInputHash)
+      throws InterruptedException {
+    Optional<ImmutableList<RepoRecordedInput.WithValue>> recordedInputValues =
+        readMarkerFile(content, predeclaredInputHash);
+    if (recordedInputValues.isEmpty()) {
+      return Optional.of("Bazel version, flags, repo rule definition or attributes changed");
+    }
+    // Check inputs in batches to prevent Skyframe cycles caused by outdated dependencies.
+    for (ImmutableList<RepoRecordedInput.WithValue> batch :
+        RepoRecordedInput.WithValue.splitIntoBatches(recordedInputValues.get())) {
+      Optional<String> outdatedReason =
+          RepoRecordedInput.isAnyValueOutdated(env, directories, batch);
+      if (outdatedReason.isPresent()) {
+        return outdatedReason;
+      }
+    }
+    return Optional.empty();
   }
 
   /**
